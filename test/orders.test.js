@@ -6,15 +6,18 @@ import {createServer} from 'node:net';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 
-async function startShop(t) {
+async function startShop(t, prepareDatabase) {
   const dir = mkdtempSync(join(tmpdir(), 'laundry-'));
+  const dbPath = join(dir, 'test.db');
+  prepareDatabase?.(dbPath);
   const probe = createServer().listen(0);
   await once(probe, 'listening');
   const port = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
   const child = spawn(process.execPath, ['server.js'], {
-    env: {...process.env, PORT: String(port), DB_PATH: join(dir, 'test.db')},
+    env: {...process.env, PORT: String(port), DB_PATH: dbPath},
     stdio: ['ignore', 'pipe', 'inherit']
   });
   t.after(async () => {
@@ -78,4 +81,27 @@ test('ordinary orders keep two-day pickup and invalid flags are rejected', async
     body: JSON.stringify({customer: 'Test', phone: '0900000000', weight: 3, service: 'wash', express: 'false'})
   });
   assert.equal(response.status, 400);
+});
+
+test('upgrade preserves historical totals and treats old orders as ordinary', async t => {
+  const url = await startShop(t, path => {
+    const db = new DatabaseSync(path);
+    db.exec(`CREATE TABLE orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer TEXT, phone TEXT, service TEXT, weight REAL, total INTEGER,
+      status TEXT, received_date TEXT, pickup_date TEXT, delivered_date TEXT
+    );
+    INSERT INTO orders VALUES
+      (4, 'Chị Hạnh', '0901000444', 'wash_dry', 5, 100000, 'received', '2026-12-31', '2027-01-02', NULL);`);
+    db.close();
+  });
+  const original = {
+    id: 4, customer: 'Chị Hạnh', phone: '0901000444', service: 'wash_dry', weight: 5,
+    total: 100000, status: 'received', receivedDate: '2026-12-31', pickupDate: '2027-01-02',
+    deliveredDate: null, express: false
+  };
+  assert.deepEqual(await (await fetch(url)).json(), [original]);
+  const added = await saveOrder(url, {weight: 5, express: true});
+  assert.equal(added.total, 117000);
+  assert.deepEqual(await (await fetch(url)).json(), [added, original]);
 });
