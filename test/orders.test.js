@@ -46,3 +46,36 @@ test('discount starts at exactly 5 kg for all services', async t => {
   assert.equal((await saveOrder(url, {weight: 4.9})).total, 98000);
   assert.equal((await saveOrder(url, {weight: 5.1})).total, 91800);
 });
+
+test('express orders include surcharge, same-day pickup and a persistent flag', async t => {
+  const url = await startShop(t);
+  for (const [weight, total] of [[3, 78000], [5, 117000], [6, 140400]]) {
+    const order = await saveOrder(url, {weight, express: true});
+    assert.equal(order.total, total);
+    assert.equal(order.pickupDate, order.receivedDate);
+    assert.equal(order.express, true);
+    const response = await fetch(url + '/' + order.id + '/status', {
+      method: 'POST', body: JSON.stringify({status: 'washing'})
+    });
+    assert.equal((await response.json()).express, true);
+    const list = await (await fetch(url)).json();
+    assert.equal(list.find(row => row.id === order.id).express, true);
+  }
+});
+
+test('ordinary orders keep two-day pickup and invalid flags are rejected', async t => {
+  const url = await startShop(t);
+  for (const fields of [{}, {express: false}]) {
+    const order = await saveOrder(url, {weight: 5, ...fields});
+    assert.equal(order.total, 90000);
+    assert.equal(order.express, false);
+    const date = new Date(order.receivedDate);
+    date.setUTCDate(date.getUTCDate() + 2);
+    assert.equal(order.pickupDate, date.toISOString().slice(0, 10));
+  }
+  const response = await fetch(url, {
+    method: 'POST',
+    body: JSON.stringify({customer: 'Test', phone: '0900000000', weight: 3, service: 'wash', express: 'false'})
+  });
+  assert.equal(response.status, 400);
+});
